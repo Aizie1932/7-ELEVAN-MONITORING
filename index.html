@@ -1,0 +1,1066 @@
+<!DOCTYPE html>
+<html lang="ms">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>7-Eleven #3056 Smart Photo Reporting</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            'seven-red': '#E11D48',
+            'seven-green': '#16A34A',
+            'seven-dark': '#1E293B',
+          },
+          fontFamily: {
+            jakarta: ['Plus Jakarta Sans', 'sans-serif'],
+          }
+        }
+      }
+    }
+  </script>
+  <style>
+    * { font-family: 'Plus Jakarta Sans', sans-serif; box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; overflow: hidden; }
+    #app { height: 100%; overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; }
+    #app::-webkit-scrollbar { width: 4px; }
+    #app::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+
+    .fade-in { animation: fadeIn 0.35s cubic-bezier(0.16, 1, 0.3, 1); }
+    @keyframes fadeIn { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: translateY(0); } }
+
+    .scale-in { animation: scaleIn 0.3s cubic-bezier(0.16, 1, 0.3, 1); }
+    @keyframes scaleIn { from { opacity: 0; transform: scale(0.9); } to { opacity: 1; transform: scale(1); } }
+
+    .pulse-dot { animation: pulseDot 2s ease-in-out infinite; }
+    @keyframes pulseDot { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
+
+    .btn-press:active { transform: scale(0.97); }
+
+    .drop-zone-active { border-color: #E11D48 !important; background: rgba(225, 29, 72, 0.05) !important; }
+
+    .status-badge { transition: all 0.3s ease; }
+
+    input:focus, select:focus, textarea:focus { outline: none; }
+
+    .spinner { border: 3px solid rgba(255,255,255,0.3); border-top: 3px solid white; border-radius: 50%; width: 20px; height: 20px; animation: spin 0.8s linear infinite; display: inline-block; vertical-align: middle; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    .toast-enter { animation: toastIn 0.4s cubic-bezier(0.16, 1, 0.3, 1); }
+    @keyframes toastIn { from { opacity: 0; transform: translateY(-20px) scale(0.95); } to { opacity: 1; transform: translateY(0) scale(1); } }
+
+    .img-thumb { transition: transform 0.2s; }
+    .img-thumb:active { transform: scale(0.95); }
+  </style>
+</head>
+<body class="bg-slate-50 h-full">
+
+<div id="app" class="h-full"></div>
+
+<script>
+// ============================================
+// CONFIGURATION
+// ============================================
+const CONFIG = {
+  outletNumber: '#3056',
+  outletName: '7-Eleven Taman Happy',
+  outletAddress: 'Taman Happy, Tanjung Malim, Perak',
+  primaryColor: '#E11D48',
+  secondaryColor: '#16A34A',
+  maxImages: 3,
+  maxImageWidth: 1080,
+  watermarkOpacity: 0.78,
+};
+
+const EQUIPMENT_LIST = [
+  'Table Top Chiller 1', 'Table Top Chiller 2',
+  'Counter Chiller 1', 'Counter Chiller 2',
+  'Walls 1', 'Walls 2',
+  'OCC 1', 'OCC 2', 'OCC 3',
+  'URF 1', 'URF 2',
+  'Chiller 1', 'Chiller 2', 'Chiller 3', 'Chiller 4',
+  'Freezer Backroom 1', 'Freezer Backroom 2',
+  'Milk Chiller 1',
+  'Ice Maker'
+];
+
+const SHIFT_LIST = ['Morning', 'Evening', 'Night'];
+
+// ============================================
+// STATE
+// ============================================
+let state = {
+  page: 'login',
+  staffName: '',
+  shift: '',
+  equipment: '',
+  temperature: '',
+  note: '',
+  images: [],
+  status: '',
+  toast: null,
+  toastTimer: null,
+  generating: false,
+  reportCanvas: null,
+  previewUrl: null, // Ini kini akan menyimpan Blob URL
+};
+
+// ============================================
+// UTILITY FUNCTIONS
+// ============================================
+function getDateTime() {
+  const d = new Date();
+  return {
+    date: d.toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' }),
+    time: d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true }),
+    dateISO: d.toISOString().slice(0, 10),
+    timestamp: d.getTime()
+  };
+}
+
+function isFreezerEquipment(equip) {
+  return equip.includes('OCC') || equip.includes('URF') || equip.includes('Freezer') || equip.includes('Ice Maker');
+}
+
+function getStatus(equip, temp) {
+  const t = parseFloat(temp);
+  if (isNaN(t)) return 'Normal';
+  if (isFreezerEquipment(equip)) {
+    if (t <= -18) return 'Normal';
+    if (t <= -15) return 'Warning';
+    return 'Critical';
+  }
+  if (t >= 1 && t <= 5) return 'Normal';
+  if ((t > 5 && t <= 7) || (t >= 0 && t < 1)) return 'Warning';
+  return 'Critical';
+}
+
+function getStatusConfig(status) {
+  switch (status) {
+    case 'Normal': return { bg: '#dcfce7', text: '#15803d', border: '#86efac', label: '✅ Normal' };
+    case 'Warning': return { bg: '#fef9c3', text: '#a16207', border: '#fde047', label: '⚠️ Warning' };
+    case 'Critical': return { bg: '#fee2e2', text: '#dc2626', border: '#fca5a5', label: '🚨 Critical' };
+    default: return { bg: '#f1f5f9', text: '#64748b', border: '#cbd5e1', label: '—' };
+  }
+}
+
+function showToast(msg, type = 'success') {
+  if (state.toastTimer) clearTimeout(state.toastTimer);
+  state.toast = { msg, type, id: Date.now() };
+  renderToast();
+  state.toastTimer = setTimeout(() => { state.toast = null; renderToast(); }, 3500);
+}
+
+function renderToast() {
+  let el = document.getElementById('toast-container');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'toast-container';
+    el.style.cssText = 'position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:9999;pointer-events:none;';
+    document.body.appendChild(el);
+  }
+  if (!state.toast) { el.innerHTML = ''; return; }
+  const bg = state.toast.type === 'success' ? 'bg-emerald-600' : state.toast.type === 'error' ? 'bg-red-600' : 'bg-slate-700';
+  const icon = state.toast.type === 'success' ? '✓' : state.toast.type === 'error' ? '✕' : '⏳';
+  el.innerHTML = `
+    <div class="${bg} text-white px-5 py-3 rounded-xl shadow-2xl toast-enter flex items-center gap-2 text-sm font-semibold">
+      <span class="text-base">${icon}</span>
+      <span>${state.toast.msg}</span>
+    </div>`;
+}
+
+function validateForm() {
+  const errors = [];
+  if (!state.equipment) errors.push('Equipment');
+  if (!state.temperature && state.temperature !== 0) errors.push('Suhu');
+  if (state.images.length === 0) errors.push('Gambar');
+  return errors;
+}
+
+// ============================================
+// IMAGE PROCESSING
+// ============================================
+function resizeImage(dataUrl, maxWidth = CONFIG.maxImageWidth) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      if (img.width <= maxWidth) { resolve(dataUrl); return; }
+      const scale = maxWidth / img.width;
+      const canvas = document.createElement('canvas');
+      canvas.width = maxWidth;
+      canvas.height = Math.round(img.height * scale);
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      resolve(canvas.toDataURL('image/jpeg', 0.85));
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
+}
+
+function addWatermarkToImage(dataUrl, reportData) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = img.width;
+      canvas.height = img.height;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+      const boxW = Math.min(240, canvas.width * 0.4);
+      const boxH = Math.min(130, canvas.height * 0.2);
+      const boxX = canvas.width - boxW - 14;
+      const boxY = canvas.height - boxH - 14;
+      const r = 10;
+
+      ctx.fillStyle = `rgba(0, 0, 0, ${CONFIG.watermarkOpacity})`;
+      ctx.beginPath();
+      ctx.moveTo(boxX + r, boxY);
+      ctx.lineTo(boxX + boxW - r, boxY);
+      ctx.quadraticCurveTo(boxX + boxW, boxY, boxX + boxW, boxY + r);
+      ctx.lineTo(boxX + boxW, boxY + boxH - r);
+      ctx.quadraticCurveTo(boxX + boxW, boxY + boxH, boxX + boxW - r, boxY + boxH);
+      ctx.lineTo(boxX + r, boxY + boxH);
+      ctx.quadraticCurveTo(boxX, boxY + boxH, boxX, boxY + boxH - r);
+      ctx.lineTo(boxX, boxY + r);
+      ctx.quadraticCurveTo(boxX, boxY, boxX + r, boxY);
+      ctx.closePath();
+      ctx.fill();
+
+      const fontSize = Math.max(10, Math.round(boxW / 22));
+      const lineH = fontSize + 4;
+      const pad = 12;
+      let y = boxY + pad + fontSize;
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = `bold ${fontSize + 2}px sans-serif`; 
+      ctx.fillText(`${reportData.outletNumber} • ${reportData.outletName}`, boxX + pad, y);
+      y += lineH + 2;
+
+      ctx.font = `${fontSize}px sans-serif`;
+      ctx.fillText(`${reportData.date}  •  ${reportData.time}`, boxX + pad, y);
+      y += lineH;
+
+      ctx.fillText(`Staff: ${reportData.staffName}  •  ${reportData.shift}`, boxX + pad, y);
+      y += lineH;
+
+      ctx.font = `bold ${fontSize}px sans-serif`;
+      ctx.fillText(`${reportData.equipment}`, boxX + pad, y);
+      y += lineH;
+
+      const sc = getStatusConfig(reportData.status);
+      ctx.fillStyle = sc.text;
+      ctx.fillText(`${reportData.temperature}°C  •  ${reportData.status}`, boxX + pad, y);
+
+      ctx.restore();
+      resolve(canvas.toDataURL('image/jpeg', 0.85));
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
+}
+
+function loadImage(src) {
+  return new Promise(resolve => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
+}
+
+async function handleImageFiles(files) {
+  const validTypes = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
+  for (const file of files) {
+    if (state.images.length >= CONFIG.maxImages) break;
+    if (!validTypes.includes(file.type)) { showToast('Format tidak disokong (guna JPG/PNG/WebP)', 'error'); continue; }
+    if (file.size > 20 * 1024 * 1024) { showToast('Saiz gambar terlalu besar (maks 20MB)', 'error'); continue; }
+    const dataUrl = await new Promise(r => { const reader = new FileReader(); reader.onload = e => r(e.target.result); reader.readAsDataURL(file); });
+    const resized = await resizeImage(dataUrl);
+    state.images.push(resized);
+  }
+  render();
+  if (state.images.length >= CONFIG.maxImages) showToast('Maksimum 3 gambar telah dicapai', 'info');
+}
+
+// ============================================
+// CANVAS DRAWING HELPERS
+// ============================================
+function roundRect(ctx, x, y, width, height, radius) {
+  if (height <= 0 || width <= 0) return;
+  radius = Math.min(radius, width/2, height/2);
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.lineTo(x + width - radius, y);
+  ctx.quadraticCurveTo(x + width, y, x + width, y + radius);
+  ctx.lineTo(x + width, y + height - radius);
+  ctx.quadraticCurveTo(x + width, y + height, x + width - radius, y + height);
+  ctx.lineTo(x + radius, y + height);
+  ctx.quadraticCurveTo(x, y + height, x, y + height - radius);
+  ctx.lineTo(x, y + radius);
+  ctx.quadraticCurveTo(x, y, x + radius, y);
+  ctx.closePath();
+}
+
+function drawInfoPair(ctx, label, value, x, y, labelSize, valueSize) {
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = `bold ${labelSize}px sans-serif`;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  ctx.fillText(label, x, y);
+  
+  ctx.fillStyle = '#1e293b';
+  ctx.font = `bold ${valueSize}px sans-serif`;
+  ctx.fillText(value, x, y + labelSize + 6);
+}
+
+function wrapText(ctx, text, x, y, maxWidth, lineHeight) {
+  const lines = text.split('\n');
+  let currentY = y;
+  for (const line of lines) {
+    const words = line.split(' ');
+    let currentLine = '';
+    for (let n = 0; n < words.length; n++) {
+      const testLine = currentLine + words[n] + ' ';
+      const metrics = ctx.measureText(testLine);
+      if (metrics.width > maxWidth && n > 0) {
+        ctx.fillText(currentLine, x, currentY);
+        currentLine = words[n] + ' ';
+        currentY += lineHeight;
+      } else {
+        currentLine = testLine;
+      }
+    }
+    ctx.fillText(currentLine, x, currentY);
+    currentY += lineHeight;
+  }
+  return currentY;
+}
+
+function drawRoundedImage(ctx, img, x, y, w, h, r) {
+  if (w <= 0 || h <= 0) return;
+  ctx.save();
+  roundRect(ctx, x, y, w, h, r);
+  ctx.clip();
+  ctx.drawImage(img, x, y, w, h);
+  ctx.restore();
+}
+
+// ============================================
+// REPORT GENERATION
+// ============================================
+function drawReportToCanvas(reportData, images, statusConfig) {
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d');
+  const W = 1080;
+  const P = 40;
+  const CW = W - P * 2;
+  const GAP = 20;
+  const labelSize = 24;
+  const valueSize = 32;
+  
+  const headerH = 120;
+  const infoBoxH = 360;
+  
+  let noteBoxH = 0;
+  if (reportData.note && reportData.note.trim() !== '') {
+    ctx.font = `500 26px sans-serif`;
+    const noteWidth = CW - 60;
+    const words = reportData.note.split(' ');
+    let lines = 1;
+    let currentLine = '';
+    for(const word of words) {
+       const testLine = currentLine + word + ' ';
+       if(ctx.measureText(testLine).width > noteWidth && currentLine !== '') {
+          lines++;
+          currentLine = word + ' ';
+       } else {
+          currentLine = testLine;
+       }
+    }
+    lines += (reportData.note.match(/\n/g) || []).length;
+    noteBoxH = 30 + 30 + 40 + (lines * 40) + 20;
+  }
+  
+  let totalImgH = 0;
+  const imgWidths = [];
+  const imgHeights = [];
+  
+  if (images.length === 1) {
+    const w = CW;
+    const h = images[0].height * (w / images[0].width);
+    imgWidths.push(w);
+    imgHeights.push(h);
+    totalImgH = h;
+  } else if (images.length === 2) {
+    const w = (CW - GAP) / 2;
+    const h1 = images[0].height * (w / images[0].width);
+    const h2 = images[1].height * (w / images[1].width);
+    imgWidths.push(w, w);
+    imgHeights.push(h1, h2);
+    totalImgH = Math.max(h1, h2);
+  } else if (images.length >= 3) {
+    const w1 = CW;
+    const h1 = images[0].height * (w1 / images[0].width);
+    imgWidths.push(w1);
+    imgHeights.push(h1);
+    
+    const w2 = (CW - GAP) / 2;
+    const h2 = images[1].height * (w2 / images[1].width);
+    const h3 = images[2].height * (w2 / images[2].width);
+    imgWidths.push(w2, w2);
+    imgHeights.push(h2, h3);
+    totalImgH = h1 + GAP + Math.max(h2, h3);
+  }
+  
+  const totalH = P + headerH + infoBoxH + 30 + (noteBoxH > 0 ? noteBoxH + 30 : 0) + 30 + totalImgH + 30 + 124;
+  
+  canvas.width = W;
+  canvas.height = totalH;
+  
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, W, totalH);
+  
+  let currentY = P;
+  
+  // 2. Draw Header
+  ctx.fillStyle = '#E11D48';
+  roundRect(ctx, P, currentY, 80, 80, 16);
+  ctx.fill();
+  
+  ctx.fillStyle = '#ffffff';
+  ctx.font = `bold 44px sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('7', P + 40, currentY + 42);
+  
+  ctx.fillStyle = '#E11D48';
+  ctx.font = `bold 36px sans-serif`;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  ctx.fillText(`7-ELEVEN ${reportData.outletNumber}`, P + 100, currentY + 10);
+  
+  ctx.fillStyle = '#64748b';
+  ctx.font = `500 20px sans-serif`;
+  ctx.fillText(reportData.outletAddress, P + 100, currentY + 52);
+  
+  currentY += 80 + 20;
+  
+  ctx.fillStyle = '#E11D48';
+  ctx.fillRect(P, currentY, CW, 4);
+  currentY += 20; 
+  
+  // 3. Draw Info Box
+  ctx.fillStyle = '#f8fafc';
+  roundRect(ctx, P, currentY, CW, infoBoxH, 16);
+  ctx.fill();
+  ctx.strokeStyle = '#e2e8f0';
+  ctx.lineWidth = 2;
+  roundRect(ctx, P, currentY, CW, infoBoxH, 16);
+  ctx.stroke();
+  
+  let infoY = currentY + 30;
+  const col1X = P + 30;
+  const col2X = P + CW / 2 + 15;
+  
+  drawInfoPair(ctx, 'TARIKH', reportData.date, col1X, infoY, labelSize, valueSize);
+  drawInfoPair(ctx, 'MASA', reportData.time, col2X, infoY, labelSize, valueSize);
+  infoY += 70;
+  
+  drawInfoPair(ctx, 'STAFF', reportData.staffName, col1X, infoY, labelSize, valueSize);
+  drawInfoPair(ctx, 'SHIFT', reportData.shift, col2X, infoY, labelSize, valueSize);
+  infoY += 70;
+  
+  drawInfoPair(ctx, 'EQUIPMENT', reportData.equipment, col1X, infoY, labelSize, valueSize);
+  drawInfoPair(ctx, 'SUHU', `${reportData.temperature}°C`, col2X, infoY, labelSize, valueSize);
+  infoY += 70 + 30;
+  
+  ctx.strokeStyle = '#e2e8f0';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(col1X, infoY - 15);
+  ctx.lineTo(P + CW - 30, infoY - 15);
+  ctx.stroke();
+  
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = `bold ${labelSize}px sans-serif`;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  ctx.fillText('STATUS', col1X, infoY);
+  
+  const badgeX = col1X + 120;
+  ctx.font = `bold 28px sans-serif`;
+  const badgeW = ctx.measureText(statusConfig.label).width + 40;
+  const badgeH = 50;
+  
+  ctx.fillStyle = statusConfig.bg;
+  roundRect(ctx, badgeX, infoY - 5, badgeW, badgeH, 10);
+  ctx.fill();
+  ctx.strokeStyle = statusConfig.border;
+  ctx.lineWidth = 3;
+  roundRect(ctx, badgeX, infoY - 5, badgeW, badgeH, 10);
+  ctx.stroke();
+  
+  ctx.fillStyle = statusConfig.text;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(statusConfig.label, badgeX + 20, infoY + 20);
+  
+  currentY += infoBoxH + 30;
+  
+  // 4. Draw Note Box
+  if (noteBoxH > 0) {
+    ctx.fillStyle = '#fefce8';
+    roundRect(ctx, P, currentY, CW, noteBoxH, 16);
+    ctx.fill();
+    ctx.strokeStyle = '#fde047';
+    ctx.lineWidth = 2;
+    roundRect(ctx, P, currentY, CW, noteBoxH, 16);
+    ctx.stroke();
+    
+    let noteY = currentY + 30;
+    ctx.fillStyle = '#a16207';
+    ctx.font = `bold ${labelSize}px sans-serif`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillText('CATATAN', col1X, noteY);
+    noteY += 40;
+    
+    ctx.fillStyle = '#713f12';
+    ctx.font = `500 26px sans-serif`;
+    wrapText(ctx, reportData.note, col1X, noteY, CW - 60, 40);
+    
+    currentY += noteBoxH + 30;
+  }
+  
+  // 5. Draw Images
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = `bold 20px sans-serif`;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  ctx.fillText('GAMBAR LAPORAN', P, currentY);
+  currentY += 30;
+  
+  if (images.length === 1) {
+    drawRoundedImage(ctx, images[0], P, currentY, imgWidths[0], imgHeights[0], 12);
+    currentY += imgHeights[0];
+  } else if (images.length === 2) {
+    const h1 = imgHeights[0];
+    const h2 = imgHeights[1];
+    const maxH = Math.max(h1, h2);
+    drawRoundedImage(ctx, images[0], P, currentY + (maxH - h1)/2, imgWidths[0], h1, 12);
+    drawRoundedImage(ctx, images[1], P + imgWidths[0] + GAP, currentY + (maxH - h2)/2, imgWidths[1], h2, 12);
+    currentY += maxH;
+  } else if (images.length >= 3) {
+    drawRoundedImage(ctx, images[0], P, currentY, imgWidths[0], imgHeights[0], 12);
+    currentY += imgHeights[0] + GAP;
+    const h1 = imgHeights[1];
+    const h2 = imgHeights[2];
+    const maxH = Math.max(h1, h2);
+    drawRoundedImage(ctx, images[1], P, currentY + (maxH - h1)/2, imgWidths[1], h1, 12);
+    drawRoundedImage(ctx, images[2], P + imgWidths[1] + GAP, currentY + (maxH - h2)/2, imgWidths[2], h2, 12);
+    currentY += maxH;
+  }
+  
+  currentY += 30;
+  
+  // 6. Draw Footer
+  ctx.strokeStyle = '#f1f5f9';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(P, currentY);
+  ctx.lineTo(P + CW, currentY);
+  ctx.stroke();
+  currentY += 20;
+  
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = `500 20px sans-serif`;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  ctx.fillText(`Smart Photo Report System • ${reportData.outletNumber}`, P, currentY);
+  
+  ctx.textAlign = 'right';
+  ctx.fillText(`${reportData.date} ${reportData.time}`, P + CW, currentY);
+  
+  return canvas;
+}
+
+async function generateReport() {
+  const errors = validateForm();
+  if (errors.length > 0) { showToast(`Sila isi: ${errors.join(', ')}`, 'error'); return; }
+
+  state.generating = true;
+  render();
+
+  try {
+    const dt = getDateTime();
+    state.status = getStatus(state.equipment, state.temperature);
+    const sc = getStatusConfig(state.status);
+
+    const reportData = {
+      outletNumber: CONFIG.outletNumber,
+      outletName: CONFIG.outletName.replace('7-Eleven ', ''),
+      outletAddress: CONFIG.outletAddress,
+      date: dt.date,
+      time: dt.time,
+      staffName: state.staffName,
+      shift: state.shift,
+      equipment: state.equipment,
+      temperature: state.temperature,
+      status: state.status,
+      note: state.note
+    };
+
+    const watermarkedImages = [];
+    for (const img of state.images) {
+      const wm = await addWatermarkToImage(img, reportData);
+      watermarkedImages.push(wm);
+    }
+
+    const imageElements = [];
+    for (const src of watermarkedImages) {
+      const el = await loadImage(src);
+      if (el) imageElements.push(el);
+    }
+    
+    if (imageElements.length === 0) {
+      showToast('Tiada gambar yang sah.', 'error');
+      state.generating = false;
+      render();
+      return;
+    }
+
+    const reportCanvas = drawReportToCanvas(reportData, imageElements, sc);
+    state.reportCanvas = reportCanvas;
+    
+    // Guna toBlob untuk jana Pratonton secara memori cekap
+    reportCanvas.toBlob((blob) => {
+      if (blob) {
+        if (state.previewUrl) URL.revokeObjectURL(state.previewUrl); // Bersihkan URL lama
+        state.previewUrl = URL.createObjectURL(blob);
+      }
+      state.page = 'preview';
+      state.generating = false;
+      showToast('Laporan berjaya dijana!');
+      render();
+    }, 'image/jpeg', 0.92);
+
+  } catch (err) {
+    console.error('Report generation error:', err);
+    showToast('Gagal menjana laporan. Sila cuba lagi.', 'error');
+    state.generating = false;
+    render();
+  }
+}
+
+// ============================================
+// DOWNLOAD & SHARE (Telah Dinaiktaraf ke Blob)
+// ============================================
+function downloadReport(format) {
+  if (!state.reportCanvas) { showToast('Tiada laporan untuk dimuat turun', 'error'); return; }
+
+  const dt = getDateTime();
+  const mimeType = format === 'jpg' ? 'image/jpeg' : 'image/png';
+  const quality = format === 'jpg' ? 0.95 : undefined;
+  const filename = `7E3056_Laporan_${dt.dateISO}.${format}`;
+
+  state.reportCanvas.toBlob((blob) => {
+    if (!blob) {
+      showToast('Gagal memproses gambar', 'error');
+      return;
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    // Beri masa sedikit sebelum buang memori
+    setTimeout(() => URL.revokeObjectURL(url), 150);
+    showToast(`${format.toUpperCase()} dimuat turun!`);
+  }, mimeType, quality);
+}
+
+async function shareReport() {
+  if (!state.reportCanvas) return;
+
+  try {
+    const blob = await new Promise(resolve => state.reportCanvas.toBlob(resolve, 'image/png'));
+    if (!blob) { showToast('Gagal memproses gambar', 'error'); return; }
+    
+    const file = new File([blob], `7E3056_Laporan_${getDateTime().dateISO}.png`, { type: 'image/png' });
+
+    if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
+      await navigator.share({
+        files: [file],
+        title: `Laporan ${CONFIG.outletNumber} - ${state.equipment}`,
+        text: `Laporan Suhu ${state.equipment} - ${state.temperature}°C`
+      });
+      showToast('Laporan dikongsi!');
+    } else {
+      downloadReport('jpg');
+    }
+  } catch (err) {
+    if (err.name !== 'AbortError') downloadReport('jpg');
+  }
+}
+
+function resetForm() {
+  if (state.previewUrl) URL.revokeObjectURL(state.previewUrl);
+  state.equipment = '';
+  state.temperature = '';
+  state.note = '';
+  state.images = [];
+  state.status = '';
+  state.previewUrl = null;
+  state.reportCanvas = null;
+  state.page = 'form';
+  render();
+}
+
+function logout() {
+  if (state.previewUrl) URL.revokeObjectURL(state.previewUrl);
+  state = {
+    page: 'login', staffName: '', shift: '', equipment: '', temperature: '',
+    note: '', images: [], status: '', toast: null, toastTimer: null,
+    generating: false, reportCanvas: null, previewUrl: null,
+  };
+  render();
+}
+
+// ============================================
+// RENDER FUNCTIONS
+// ============================================
+function render() {
+  const app = document.getElementById('app');
+  switch (state.page) {
+    case 'login': app.innerHTML = renderLogin(); break;
+    case 'form': app.innerHTML = renderForm(); break;
+    case 'preview': app.innerHTML = renderPreview(); break;
+  }
+  bindEvents();
+}
+
+function renderLogin() {
+  return `
+  <div class="h-full flex items-center justify-center p-5" style="background:linear-gradient(135deg,#fff5f5 0%,#f8fafc 50%,#f0fdf4 100%);">
+    <div class="w-full max-w-sm fade-in">
+      <div class="text-center mb-8">
+        <div class="inline-flex items-center justify-center w-20 h-20 rounded-3xl mb-5 shadow-lg" style="background:linear-gradient(135deg,#E11D48,#be123c);">
+          <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
+        </div>
+        <h1 class="text-2xl font-extrabold text-seven-dark tracking-tight">Smart Photo Report</h1>
+        <p class="text-sm text-slate-500 mt-2 font-medium">Outlet ${CONFIG.outletNumber}</p>
+        <p class="text-xs text-slate-400 mt-1">${CONFIG.outletName}</p>
+      </div>
+
+      <div class="bg-white rounded-3xl p-7 shadow-xl shadow-slate-200/50 border border-slate-100">
+        <div class="mb-5">
+          <label class="block text-xs font-bold mb-2 text-slate-500 uppercase tracking-wider">Nama Staff</label>
+          <input id="login-name" type="text" placeholder="Masukkan nama anda"
+            class="w-full px-4 py-3 border-2 border-slate-200 rounded-xl text-sm font-semibold text-slate-800 placeholder:text-slate-300 focus:border-seven-red focus:ring-4 focus:ring-seven-red/10 transition-all"
+            autocomplete="off">
+        </div>
+        <div class="mb-7">
+          <label class="block text-xs font-bold mb-2 text-slate-500 uppercase tracking-wider">Shift</label>
+          <select id="login-shift"
+            class="w-full px-4 py-3 border-2 border-slate-200 rounded-xl text-sm font-semibold text-slate-800 focus:border-seven-red focus:ring-4 focus:ring-seven-red/10 transition-all appearance-none bg-white"
+            style="background-image:url('data:image/svg+xml;utf8,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%2212%22 height=%2212%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%2394a3b8%22 stroke-width=%223%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22><polyline points=%226 9 12 15 18 9%22/></svg>');background-repeat:no-repeat;background-position:right 14px center;">
+            <option value="">Pilih Shift</option>
+            ${SHIFT_LIST.map(s => `<option value="${s}">${s}</option>`).join('')}
+          </select>
+        </div>
+        <button id="btn-login"
+          class="btn-press w-full py-3.5 rounded-xl text-white font-bold text-sm tracking-wide shadow-lg shadow-seven-red/30 transition-all hover:shadow-xl hover:shadow-seven-red/40"
+          style="background:linear-gradient(135deg,#E11D48,#be123c);">
+          Mula Laporan →
+        </button>
+      </div>
+
+      <p class="text-center text-xs text-slate-400 mt-6">Sistem Laporan Foto Pintar • v3.1</p>
+    </div>
+  </div>`;
+}
+
+function renderForm() {
+  const currentStatus = state.equipment && (state.temperature !== '' && state.temperature !== null) ? getStatus(state.equipment, state.temperature) : '';
+  const sc = getStatusConfig(currentStatus);
+  const canGenerate = state.equipment && (state.temperature !== '' && state.temperature !== null) && state.images.length > 0;
+
+  return `
+  <div class="max-w-2xl mx-auto p-4 pb-8 fade-in">
+    <!-- Top Bar -->
+    <div class="flex items-center justify-between mb-5">
+      <div class="flex items-center gap-3">
+        <div class="w-9 h-9 rounded-xl flex items-center justify-center shadow-sm" style="background:linear-gradient(135deg,#E11D48,#be123c);">
+          <span class="text-white font-extrabold text-xs">7</span>
+        </div>
+        <div>
+          <p class="text-sm font-extrabold text-seven-dark">${CONFIG.outletNumber}</p>
+          <p class="text-xs text-slate-400">${state.staffName} • ${state.shift}</p>
+        </div>
+      </div>
+      <button id="btn-logout" class="btn-press p-2 rounded-xl hover:bg-red-50 text-slate-400 hover:text-red-500 transition-all" title="Log Keluar">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+      </button>
+    </div>
+
+    <!-- Form Card -->
+    <div class="bg-white rounded-3xl p-6 shadow-xl shadow-slate-200/40 border border-slate-100 mb-4">
+
+      <!-- Equipment -->
+      <div class="mb-5">
+        <label class="block text-xs font-bold mb-2 text-slate-500 uppercase tracking-wider">Equipment</label>
+        <select id="select-equip"
+          class="w-full px-4 py-3 border-2 border-slate-200 rounded-xl text-sm font-semibold text-slate-800 focus:border-seven-red focus:ring-4 focus:ring-seven-red/10 transition-all appearance-none bg-white"
+          style="background-image:url('data:image/svg+xml;utf8,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%2212%22 height=%2212%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%2394a3b8%22 stroke-width=%223%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22><polyline points=%226 9 12 15 18 9%22/></svg>');background-repeat:no-repeat;background-position:right 14px center;">
+          <option value="">Pilih Equipment</option>
+          ${EQUIPMENT_LIST.map(e => `<option value="${e}" ${state.equipment === e ? 'selected' : ''}>${e}</option>`).join('')}
+        </select>
+      </div>
+
+      <!-- Temperature + Status -->
+      <div class="mb-5">
+        <label class="block text-xs font-bold mb-2 text-slate-500 uppercase tracking-wider">Suhu (°C)</label>
+        <div class="flex gap-3 items-center">
+          <input id="input-temp" type="number" step="0.1" value="${state.temperature}" placeholder="${isFreezerEquipment(state.equipment) ? '-18' : '4'}"
+            class="flex-1 px-4 py-3 border-2 border-slate-200 rounded-xl text-sm font-semibold text-slate-800 placeholder:text-slate-300 focus:border-seven-red focus:ring-4 focus:ring-seven-red/10 transition-all">
+          ${currentStatus ? `
+          <div class="status-badge px-4 py-2.5 rounded-xl text-xs font-extrabold whitespace-nowrap border-2" style="background:${sc.bg};color:${sc.text};border-color:${sc.border};">
+            ${sc.label}
+          </div>` : ''}
+        </div>
+        ${state.equipment ? `<p class="text-xs text-slate-400 mt-2 ml-1">${isFreezerEquipment(state.equipment) ? '🧊 Suhu normal: ≤ -18°C' : '❄️ Suhu normal: 1°C – 5°C'}</p>` : ''}
+      </div>
+
+      <!-- Note -->
+      <div class="mb-6">
+        <label class="block text-xs font-bold mb-2 text-slate-500 uppercase tracking-wider">Catatan <span class="font-normal text-slate-300 normal-case">(opsional)</span></label>
+        <textarea id="input-note" rows="2" placeholder="Tambah catatan..."
+          class="w-full px-4 py-3 border-2 border-slate-200 rounded-xl text-sm font-medium text-slate-800 placeholder:text-slate-300 focus:border-seven-red focus:ring-4 focus:ring-seven-red/10 transition-all resize-none">${state.note}</textarea>
+      </div>
+
+      <!-- Photos -->
+      <div class="mb-6">
+        <label class="block text-xs font-bold mb-2 text-slate-500 uppercase tracking-wider">Gambar <span class="font-normal text-slate-300 normal-case">(maks. ${CONFIG.maxImages})</span></label>
+
+        <!-- Image Previews -->
+        ${state.images.length > 0 ? `
+        <div class="flex gap-3 mb-3 flex-wrap">
+          ${state.images.map((img, i) => `
+          <div class="relative img-thumb group" data-index="${i}">
+            <div class="w-20 h-20 rounded-xl overflow-hidden border-2 border-slate-200 shadow-sm">
+              <img src="${img}" class="w-full h-full object-cover">
+            </div>
+            <button data-remove-img="${i}"
+              class="btn-press absolute -top-2 -right-2 w-6 h-6 bg-red-500 text-white rounded-full flex items-center justify-center shadow-md hover:bg-red-600 transition-all text-xs font-bold">✕</button>
+            <div class="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-black/60 to-transparent rounded-b-xl pb-0.5 pt-3 text-center">
+              <span class="text-white text-[9px] font-bold">${i + 1}/${CONFIG.maxImages}</span>
+            </div>
+          </div>`).join('')}
+        </div>` : ''}
+
+        <!-- Upload Buttons -->
+        ${state.images.length < CONFIG.maxImages ? `
+        <div class="grid grid-cols-2 gap-3 mb-3">
+          <label class="btn-press cursor-pointer flex flex-col items-center justify-center py-5 border-2 border-dashed border-slate-200 rounded-xl text-xs text-slate-400 hover:border-seven-red/50 hover:text-seven-red hover:bg-red-50/30 transition-all">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="mb-1.5"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
+            Kamera
+            <input id="input-camera" type="file" accept="image/*" capture="environment" class="hidden">
+          </label>
+          <label class="btn-press cursor-pointer flex flex-col items-center justify-center py-5 border-2 border-dashed border-slate-200 rounded-xl text-xs text-slate-400 hover:border-seven-red/50 hover:text-seven-red hover:bg-red-50/30 transition-all">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="mb-1.5"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>
+            Galeri
+            <input id="input-gallery" type="file" accept="image/*" multiple class="hidden">
+          </label>
+        </div>
+
+        <!-- Drag & Drop Zone -->
+        <div id="drop-zone"
+          class="border-2 border-dashed border-slate-200 rounded-xl py-4 text-center text-xs text-slate-300 transition-all cursor-default select-none">
+          📂 Atau seret & lepas gambar di sini
+        </div>
+        ` : ''}
+      </div>
+
+      <!-- Generate Button -->
+      <button id="btn-generate"
+        class="btn-press w-full py-4 rounded-xl text-white font-bold text-sm tracking-wide shadow-lg transition-all ${canGenerate ? 'shadow-seven-red/30 hover:shadow-xl hover:shadow-seven-red/40' : 'shadow-slate-200/50 opacity-60 cursor-not-allowed'}"
+        style="background:${canGenerate ? 'linear-gradient(135deg,#E11D48,#be123c)' : '#cbd5e1'};"
+        ${canGenerate ? '' : 'disabled'}>
+        ${state.generating ? '<span class="spinner mr-2"></span> Menjana Laporan...' : '⚡ Jana Laporan'}
+      </button>
+    </div>
+  </div>`;
+}
+
+function renderPreview() {
+  return `
+  <div class="max-w-2xl mx-auto p-4 pb-8 fade-in">
+    <!-- Top Bar -->
+    <div class="flex items-center justify-between mb-4">
+      <button id="btn-back" class="btn-press flex items-center gap-1.5 text-xs font-bold text-slate-500 px-3 py-2 rounded-xl hover:bg-slate-100 transition-all">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+        Kembali
+      </button>
+      <button id="btn-logout-2" class="btn-press p-2 rounded-xl hover:bg-red-50 text-slate-400 hover:text-red-500 transition-all" title="Log Keluar">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+      </button>
+    </div>
+
+    <!-- Preview Card -->
+    <div class="bg-white rounded-3xl shadow-xl shadow-slate-200/40 border border-slate-100 overflow-hidden mb-4">
+      <div class="bg-slate-50 px-5 py-3 border-b border-slate-100 flex items-center gap-2">
+        <div class="w-2 h-2 rounded-full bg-seven-green pulse-dot"></div>
+        <span class="text-xs font-bold text-slate-500 uppercase tracking-wider">Pratonton Laporan</span>
+      </div>
+      <div class="p-4 overflow-auto" style="max-height:55vh;-webkit-overflow-scrolling:touch;">
+        ${state.previewUrl ? `<img src="${state.previewUrl}" class="w-full rounded-xl shadow-md scale-in" alt="Report Preview">` : ''}
+      </div>
+    </div>
+
+    <!-- Action Buttons -->
+    <div class="grid grid-cols-2 gap-3 mb-3">
+      <button id="btn-download-jpg"
+        class="btn-press py-3.5 rounded-xl text-white font-bold text-sm shadow-lg shadow-seven-red/25 transition-all hover:shadow-xl"
+        style="background:linear-gradient(135deg,#E11D48,#be123c);">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="inline mr-1.5 -mt-0.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        Download JPG
+      </button>
+      <button id="btn-download-png"
+        class="btn-press py-3.5 rounded-xl text-white font-bold text-sm shadow-lg shadow-seven-red/25 transition-all hover:shadow-xl"
+        style="background:linear-gradient(135deg,#E11D48,#be123c);">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="inline mr-1.5 -mt-0.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        Download PNG
+      </button>
+    </div>
+
+    <div class="grid grid-cols-2 gap-3">
+      <button id="btn-share"
+        class="btn-press py-3.5 rounded-xl text-white font-bold text-sm shadow-lg shadow-emerald-500/25 transition-all hover:shadow-xl"
+        style="background:linear-gradient(135deg,#16A34A,#15803d);">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="inline mr-1.5 -mt-0.5"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+        Kongsi
+      </button>
+      <button id="btn-reset"
+        class="btn-press py-3.5 rounded-xl text-white font-bold text-sm shadow-lg shadow-slate-300/40 transition-all hover:shadow-xl"
+        style="background:linear-gradient(135deg,#475569,#334155);">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="inline mr-1.5 -mt-0.5"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
+        Laporan Baru
+      </button>
+    </div>
+
+    <p class="text-center text-xs text-slate-400 mt-4">Muat turun & kongsi ke WhatsApp Group</p>
+  </div>`;
+}
+
+// ============================================
+// EVENT BINDING
+// ============================================
+function bindEvents() {
+  const btnLogin = document.getElementById('btn-login');
+  if (btnLogin) {
+    btnLogin.onclick = () => {
+      const name = document.getElementById('login-name').value.trim();
+      const shift = document.getElementById('login-shift').value;
+      if (!name) { showToast('Sila masukkan nama staff', 'error'); document.getElementById('login-name').focus(); return; }
+      if (!shift) { showToast('Sila pilih shift', 'error'); document.getElementById('login-shift').focus(); return; }
+      state.staffName = name;
+      state.shift = shift;
+      state.page = 'form';
+      render();
+    };
+    const loginName = document.getElementById('login-name');
+    if (loginName) loginName.onkeydown = (e) => { if (e.key === 'Enter') btnLogin.click(); };
+  }
+
+  const btnLogout = document.getElementById('btn-logout');
+  const btnLogout2 = document.getElementById('btn-logout-2');
+  if (btnLogout) btnLogout.onclick = logout;
+  if (btnLogout2) btnLogout2.onclick = logout;
+
+  const selectEquip = document.getElementById('select-equip');
+  if (selectEquip) {
+    selectEquip.onchange = (e) => {
+      state.equipment = e.target.value;
+      render();
+    };
+  }
+
+  const inputTemp = document.getElementById('input-temp');
+  if (inputTemp) {
+    let tempTimer;
+    inputTemp.oninput = (e) => {
+      state.temperature = e.target.value;
+      clearTimeout(tempTimer);
+      tempTimer = setTimeout(() => render(), 400);
+    };
+  }
+
+  const inputNote = document.getElementById('input-note');
+  if (inputNote) {
+    inputNote.oninput = (e) => { state.note = e.target.value; };
+  }
+
+  const inputCamera = document.getElementById('input-camera');
+  const inputGallery = document.getElementById('input-gallery');
+  if (inputCamera) inputCamera.onchange = (e) => { if (e.target.files.length) handleImageFiles(e.target.files); e.target.value = ''; };
+  if (inputGallery) inputGallery.onchange = (e) => { if (e.target.files.length) handleImageFiles(e.target.files); e.target.value = ''; };
+
+  document.querySelectorAll('[data-remove-img]').forEach(btn => {
+    btn.onclick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const idx = parseInt(btn.dataset.removeImg);
+      state.images.splice(idx, 1);
+      render();
+    };
+  });
+
+  const dropZone = document.getElementById('drop-zone');
+  if (dropZone) {
+    const preventDefaults = (e) => { e.preventDefault(); e.stopPropagation(); };
+    dropZone.ondragover = (e) => { preventDefaults(e); dropZone.classList.add('drop-zone-active'); };
+    dropZone.ondragenter = (e) => { preventDefaults(e); dropZone.classList.add('drop-zone-active'); };
+    dropZone.ondragleave = (e) => { preventDefaults(e); dropZone.classList.remove('drop-zone-active'); };
+    dropZone.ondrop = (e) => {
+      preventDefaults(e);
+      dropZone.classList.remove('drop-zone-active');
+      if (e.dataTransfer.files.length) handleImageFiles(e.dataTransfer.files);
+    };
+
+    const app = document.getElementById('app');
+    app.ondragover = (e) => { preventDefaults(e); };
+    app.ondrop = (e) => { preventDefaults(e); if (e.dataTransfer.files.length && state.page === 'form') handleImageFiles(e.dataTransfer.files); };
+  }
+
+  const btnGenerate = document.getElementById('btn-generate');
+  if (btnGenerate && !btnGenerate.disabled) {
+    btnGenerate.onclick = generateReport;
+  }
+
+  const btnDownloadJpg = document.getElementById('btn-download-jpg');
+  const btnDownloadPng = document.getElementById('btn-download-png');
+  const btnShare = document.getElementById('btn-share');
+  const btnReset = document.getElementById('btn-reset');
+  const btnBack = document.getElementById('btn-back');
+
+  if (btnDownloadJpg) btnDownloadJpg.onclick = () => downloadReport('jpg');
+  if (btnDownloadPng) btnDownloadPng.onclick = () => downloadReport('png');
+  if (btnShare) btnShare.onclick = shareReport;
+  if (btnReset) btnReset.onclick = resetForm;
+  if (btnBack) btnBack.onclick = () => { state.page = 'form'; render(); };
+}
+
+// ============================================
+// INITIALIZATION
+// ============================================
+render();
+</script>
+</body>
+</html>
